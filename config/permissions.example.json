@@ -1,0 +1,7 @@
+{
+  "_comment": "Copy into your runtime dir via `amb permissions set <account_key> <file>`. Never commit real values.",
+  "allowed_actions": ["pause_ad", "increase_budget", "decrease_budget", "duplicate_ad_to_campaign", "create_ad", "upload_creative"],
+  "require_approval": ["create_campaign", "create_ad_set"],
+  "never": ["delete_asset", "billing_change", "pixel_or_event_change", "objective_change"],
+  "max_actions_per_cycle": 25
+}

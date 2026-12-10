@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Wrapper so skills can call `${CLAUDE_PLUGIN_ROOT}/scripts/amb <args>`.
+set -euo pipefail
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+exec python3 "$DIR/amb.py" "$@"

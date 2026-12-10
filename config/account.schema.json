@@ -1,0 +1,193 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "ai-media-buyer-pro/account.schema.json",
+  "title": "AI Media Buyer Pro account configuration",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "platform",
+    "account_id",
+    "display_name",
+    "objective",
+    "currency",
+    "timezone",
+    "targets",
+    "budget_limits",
+    "creative_source"
+  ],
+  "properties": {
+    "platform": {
+      "type": "string",
+      "enum": [
+        "meta",
+        "tiktok"
+      ]
+    },
+    "account_id": {
+      "type": "string",
+      "pattern": "^[0-9]{5,25}$",
+      "description": "Numeric ad account ID (Meta: without act_ prefix) or TikTok advertiser_id."
+    },
+    "display_name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 80
+    },
+    "business_type": {
+      "type": "string",
+      "enum": [
+        "ecommerce",
+        "lead_generation",
+        "service",
+        "local",
+        "real_estate",
+        "website_conversions",
+        "messaging",
+        "other"
+      ]
+    },
+    "objective": {
+      "type": "string",
+      "enum": [
+        "purchase",
+        "lead",
+        "messaging",
+        "traffic",
+        "app_install",
+        "awareness",
+        "other"
+      ]
+    },
+    "currency": {
+      "type": "string",
+      "pattern": "^[A-Z]{3}$"
+    },
+    "currency_minor_unit_factor": {
+      "type": "integer",
+      "enum": [
+        1,
+        100,
+        1000
+      ],
+      "description": "Meta currency_offset (100 for most currencies, 1 for zero-decimal)."
+    },
+    "timezone": {
+      "type": "string",
+      "minLength": 3
+    },
+    "targets": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "target_cost_per_result"
+      ],
+      "properties": {
+        "target_cost_per_result": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "target_roas": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "break_even_roas": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
+      }
+    },
+    "budget_limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "max_daily_budget_per_entity",
+        "max_total_daily_budget"
+      ],
+      "properties": {
+        "max_daily_budget_per_entity": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "max_total_daily_budget": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "max_single_increase_pct": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 30
+        },
+        "test_budget_per_creative": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "max_weekly_spend": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
+      }
+    },
+    "creative_source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "drive_folder_id"
+      ],
+      "properties": {
+        "drive_folder_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{10,80}$",
+          "description": "Google Drive folder ID only, never a URL."
+        },
+        "allowed_subfolder_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{10,80}$"
+          }
+        }
+      }
+    },
+    "structure": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "testing_campaign_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "scaling_campaign_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "protected_entity_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Legacy/profitable entities the agent must never modify."
+        },
+        "allow_create_cbo": {
+          "type": "boolean"
+        },
+        "destination_ad_set_id": {
+          "type": "string"
+        }
+      }
+    },
+    "markets": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Z]{2}$"
+      }
+    },
+    "rules_override": {
+      "type": "object"
+    }
+  }
+}

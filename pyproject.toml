@@ -1,0 +1,13 @@
+[project]
+name = "ai-media-buyer-pro"
+version = "1.0.0"
+description = "Deterministic engine for the AI Media Buyer Pro Claude Code plugin"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=7"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "tests"]

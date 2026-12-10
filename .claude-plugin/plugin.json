@@ -1,0 +1,12 @@
+{
+  "$schema": "https://anthropic.com/claude-code/plugin.schema.json",
+  "name": "ai-media-buyer-pro",
+  "version": "1.0.0",
+  "description": "Autonomous multi-account media buyer for Meta Ads and TikTok Ads: seven-day observation rules, creative deduplication, ABO->CBO winner migration, bounded scaling, loser pausing, risk guardrails, persistent state and weekly reporting. Starts in dry-run.",
+  "author": {
+    "name": "xervicio"
+  },
+  "repository": "https://github.com/xervicio/ai-media-buyer-pro",
+  "license": "UNLICENSED",
+  "keywords": ["meta-ads", "facebook-ads", "tiktok-ads", "media-buying", "advertising", "automation"]
+}

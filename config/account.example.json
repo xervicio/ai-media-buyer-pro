@@ -1,0 +1,25 @@
+{
+  "platform": "meta",
+  "account_id": "000000000000000",
+  "display_name": "Example Store (synthetic)",
+  "business_type": "ecommerce",
+  "objective": "purchase",
+  "currency": "PHP",
+  "currency_minor_unit_factor": 100,
+  "timezone": "Asia/Manila",
+  "targets": {"target_cost_per_result": 500, "target_roas": 2.5, "break_even_roas": 1.6},
+  "budget_limits": {
+    "max_daily_budget_per_entity": 5000,
+    "max_total_daily_budget": 20000,
+    "max_single_increase_pct": 20,
+    "test_budget_per_creative": 500
+  },
+  "creative_source": {"drive_folder_id": "EXAMPLEFOLDERID000000", "allowed_subfolder_ids": []},
+  "structure": {
+    "testing_campaign_ids": ["111111111111111"],
+    "scaling_campaign_ids": ["222222222222222"],
+    "protected_entity_ids": ["333333333333333"],
+    "allow_create_cbo": false
+  },
+  "markets": ["PH"]
+}

@@ -1,0 +1,57 @@
+{
+  "version": 1,
+  "observation_hours": 168,
+  "winner": {
+    "min_conversions": 5,
+    "preferred_conversions": 10,
+    "min_spend_multiple_of_target": 3.0,
+    "min_days_with_conversions": 3,
+    "validation_days": 3
+  },
+  "loser": {
+    "zero_conversion_watch_multiple": 1.0,
+    "zero_conversion_potential_multiple": 2.0,
+    "zero_conversion_confirmed_multiple": 3.0,
+    "cpa_over_target_pct": 30,
+    "min_spend_multiple_for_cpa_loser": 3.0
+  },
+  "fatigue": {
+    "cpa_increase_pct": 30,
+    "roas_decrease_pct": 25,
+    "recent_days": 7,
+    "min_recent_conversions": 3
+  },
+  "scaling": {
+    "meta": {
+      "default_pct": 15,
+      "max_pct": 20
+    },
+    "tiktok": {
+      "default_pct": 20,
+      "max_pct": 30
+    },
+    "min_days_between_budget_changes": 7
+  },
+  "migration": {
+    "max_migration_pauses_per_account_per_hours": 48,
+    "min_daily_results": 1,
+    "max_volume_drop_pct": 30,
+    "max_original_share_of_account_results_pct": 40,
+    "max_ads_per_destination_ad_set": 6
+  },
+  "dedup": {
+    "phash_quarantine_hamming": 6
+  },
+  "locks": {
+    "ttl_minutes": 120
+  },
+  "approved_action_ttl_hours": 24,
+  "cbo_creation": {
+    "min_validated_winners": 2
+  },
+  "catch_up_window_hours": 6,
+  "emergency": {
+    "spend_spike_pct": 50,
+    "conversion_collapse_pct": 60
+  }
+}
