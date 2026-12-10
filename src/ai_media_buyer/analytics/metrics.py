@@ -55,8 +55,8 @@ def validate_daily_row(row: dict) -> list[str]:
         v = row.get(f, 0)
         if v is None:
             continue
-        if isinstance(v, bool) or not isinstance(v, (int, float)):
-            errs.append(f"{f} not numeric")
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or v != v or v in (float("inf"), float("-inf")):
+            errs.append(f"{f} not a finite number")
         elif v < 0:
             errs.append(f"{f} negative")
     if isinstance(row.get("clicks"), (int, float)) and isinstance(row.get("impressions"), (int, float)):
@@ -100,6 +100,16 @@ def aggregate(rows: list[dict], objective: str = "purchase") -> Totals:
         errs = validate_daily_row(r)
         if errs:
             raise DataQualityError(f"{r.get('date')}: {', '.join(errs)}")
+        states = r.get("metric_states") or {}
+        bad = {k: v for k, v in states.items() if v not in ("OK", "CONFIRMED_ZERO")}
+        if bad:
+            raise DataQualityError(f"{r.get('date')}: metric unavailable ({', '.join(f'{k}={v}' for k, v in bad.items())})")
+        if r.get("spend") is None:
+            raise DataQualityError(f"{r.get('date')}: spend unavailable")
+        if objective != "awareness" and "results" in r and r["results"] is None:
+            raise DataQualityError(f"{r.get('date')}: results unavailable (not treated as zero)")
+        if objective == "purchase" and "revenue" in r and r["revenue"] is None:
+            raise DataQualityError(f"{r.get('date')}: revenue unavailable (not treated as zero)")
         spend = float(r.get("spend") or 0)
         imps = int(r.get("impressions") or 0)
         res = imps / 1000.0 if objective == "awareness" else float(r.get("results") or 0)

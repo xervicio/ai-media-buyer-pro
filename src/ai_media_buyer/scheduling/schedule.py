@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
-from zoneinfo import ZoneInfo
+
+from ai_media_buyer.util import get_tz
 
 SCHEDULES = {
     "ai-media-buyer-weekly": {
@@ -22,7 +23,7 @@ SCHEDULES = {
 
 def next_run(name: str, now: datetime) -> datetime:
     s = SCHEDULES[name]
-    tz = ZoneInfo(s["timezone"])
+    tz = get_tz(s["timezone"])
     local = now.astimezone(tz)
     cand = local.replace(hour=s["hour"], minute=s["minute"], second=0, microsecond=0)
     if s["weekday"] is None:
@@ -47,4 +48,4 @@ def utc_cron(name: str) -> str:
 def to_local(dt: datetime, tz_name: str = "Asia/Manila") -> datetime:
     if dt.tzinfo is None:
         raise ValueError("naive datetime")
-    return dt.astimezone(ZoneInfo(tz_name))
+    return dt.astimezone(get_tz(tz_name))

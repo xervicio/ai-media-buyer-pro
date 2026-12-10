@@ -159,6 +159,140 @@ MIGRATIONS: list[tuple[int, str, str]] = [
     );
     ALTER TABLE ad_state ADD COLUMN last_verdict_json TEXT
     """),
+    (3, "v2_discovery_lifecycle_reservations", """
+    ALTER TABLE creatives ADD COLUMN lifecycle TEXT;
+    ALTER TABLE creatives ADD COLUMN revision INTEGER NOT NULL DEFAULT 1;
+    ALTER TABLE creatives ADD COLUMN supersedes_uid TEXT;
+    ALTER TABLE creatives ADD COLUMN duplicate_of_uid TEXT;
+    ALTER TABLE creatives ADD COLUMN mime_type TEXT;
+    ALTER TABLE creatives ADD COLUMN size_bytes INTEGER;
+    ALTER TABLE creatives ADD COLUMN width INTEGER;
+    ALTER TABLE creatives ADD COLUMN height INTEGER;
+    ALTER TABLE creatives ADD COLUMN duration_s REAL;
+    ALTER TABLE creatives ADD COLUMN video_fingerprint TEXT;
+    ALTER TABLE creatives ADD COLUMN drive_modified_time TEXT;
+    ALTER TABLE creatives ADD COLUMN drive_md5 TEXT;
+    ALTER TABLE creatives ADD COLUMN platform_asset_id TEXT;
+    ALTER TABLE creatives ADD COLUMN upload_token TEXT;
+    ALTER TABLE creatives ADD COLUMN draft_ad_id TEXT;
+    ALTER TABLE creatives ADD COLUMN published_ad_id TEXT;
+    ALTER TABLE creatives ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE creatives ADD COLUMN last_error TEXT;
+    ALTER TABLE creatives ADD COLUMN source TEXT NOT NULL DEFAULT 'drive';
+    CREATE TABLE creative_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        creative_uid TEXT NOT NULL,
+        account_key TEXT NOT NULL,
+        at TEXT NOT NULL,
+        from_state TEXT,
+        to_state TEXT NOT NULL,
+        run_id TEXT,
+        detail TEXT
+    );
+    CREATE TABLE discovered_accounts (
+        platform TEXT NOT NULL,
+        account_id TEXT NOT NULL,
+        name TEXT,
+        currency TEXT,
+        timezone TEXT,
+        account_status TEXT,
+        business_name TEXT,
+        campaign_count INTEGER,
+        capabilities_json TEXT,
+        discovered_at TEXT NOT NULL,
+        PRIMARY KEY(platform, account_id)
+    );
+    CREATE TABLE campaign_registry (
+        account_key TEXT NOT NULL,
+        campaign_id TEXT NOT NULL,
+        name TEXT,
+        role TEXT NOT NULL,
+        proposed_role TEXT,
+        confidence TEXT,
+        managed INTEGER NOT NULL DEFAULT 0,
+        confirmed_by TEXT,
+        budget_type TEXT,
+        objective TEXT,
+        status TEXT,
+        evidence_json TEXT,
+        fingerprint TEXT,
+        discovered_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        removed_at TEXT,
+        PRIMARY KEY(account_key, campaign_id)
+    );
+    CREATE TABLE capability_registry (
+        scope TEXT NOT NULL,
+        operation TEXT NOT NULL,
+        tool_name TEXT,
+        state TEXT NOT NULL,
+        schema_hash TEXT,
+        detail TEXT,
+        verified_at TEXT NOT NULL,
+        PRIMARY KEY(scope, operation)
+    );
+    CREATE TABLE budget_reservations (
+        reservation_id TEXT PRIMARY KEY,
+        account_key TEXT NOT NULL,
+        action_id TEXT NOT NULL,
+        run_id TEXT,
+        daily_amount REAL NOT NULL,
+        status TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+    CREATE INDEX idx_resv_acct ON budget_reservations(account_key, status);
+    CREATE TABLE run_contexts (
+        run_id TEXT PRIMARY KEY,
+        account_key TEXT NOT NULL,
+        workflow TEXT NOT NULL,
+        context_json TEXT NOT NULL,
+        context_hash TEXT NOT NULL,
+        status TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        finished_at TEXT
+    );
+    CREATE TABLE schedule_heartbeats (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        schedule_name TEXT NOT NULL,
+        account_key TEXT,
+        at TEXT NOT NULL,
+        status TEXT NOT NULL,
+        run_id TEXT,
+        detail TEXT
+    );
+    CREATE TABLE autonomy_grants (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        account_key TEXT NOT NULL,
+        grant_json TEXT NOT NULL,
+        config_hash TEXT NOT NULL,
+        granted_by TEXT NOT NULL,
+        granted_at TEXT NOT NULL,
+        revoked_at TEXT,
+        revoke_reason TEXT
+    );
+    ALTER TABLE locks ADD COLUMN heartbeat_at TEXT;
+    ALTER TABLE locks ADD COLUMN stage TEXT;
+    ALTER TABLE locks ADD COLUMN run_id TEXT;
+    ALTER TABLE actions ADD COLUMN run_id TEXT;
+    ALTER TABLE actions ADD COLUMN config_hash TEXT;
+    ALTER TABLE actions ADD COLUMN snapshot_id INTEGER;
+    ALTER TABLE actions ADD COLUMN revalidated_at TEXT;
+    ALTER TABLE actions ADD COLUMN verified_at TEXT;
+    ALTER TABLE actions ADD COLUMN spend_delta REAL;
+    ALTER TABLE migration_registry ADD COLUMN original_campaign_id TEXT;
+    ALTER TABLE migration_registry ADD COLUMN original_ad_set_id TEXT;
+    ALTER TABLE migration_registry ADD COLUMN destination_campaign_id TEXT;
+    ALTER TABLE migration_registry ADD COLUMN duplication_method TEXT;
+    ALTER TABLE migration_registry ADD COLUMN first_delivery_at TEXT;
+    ALTER TABLE migration_registry ADD COLUMN latest_edit_at TEXT;
+    ALTER TABLE migration_registry ADD COLUMN original_paused_at TEXT;
+    ALTER TABLE migration_registry ADD COLUMN rollback_status TEXT;
+    ALTER TABLE migration_registry ADD COLUMN failure_count INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE migration_registry ADD COLUMN last_failure TEXT;
+    ALTER TABLE migration_registry ADD COLUMN conditions_json TEXT;
+    ALTER TABLE migration_registry ADD COLUMN post_migration_json TEXT
+    """),
 ]
 
 
@@ -188,8 +322,43 @@ def connect(path: Path | str | None = None) -> sqlite3.Connection:
     conn.execute("PRAGMA foreign_keys=ON")
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA busy_timeout=30000")
-    migrate(conn)
+    newly = migrate(conn)
+    if 3 in newly:
+        _backfill_v2(conn)
     return conn
+
+
+_V1_LIFECYCLE = {"registered": "REGISTERED", "testing": "TESTING", "tested": "TESTED",
+                 "quarantined": "QUARANTINED", "rejected": "FAILED_PERMANENT"}
+
+
+def _backfill_v2(conn: sqlite3.Connection) -> None:
+    """Carry v1 data into the v2 model without losing anything:
+    creative status -> lifecycle, v1 `structure` IDs -> confirmed campaign
+    registry entries (they were explicitly configured by the user)."""
+    import json
+
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        for old, new in _V1_LIFECYCLE.items():
+            conn.execute("UPDATE creatives SET lifecycle=? WHERE lifecycle IS NULL AND status=?", (new, old))
+        conn.execute("UPDATE creatives SET lifecycle='REGISTERED' WHERE lifecycle IS NULL")
+        ts = now_iso()
+        for row in conn.execute("SELECT account_key, config_json FROM accounts").fetchall():
+            st = json.loads(row[1]).get("structure", {})
+            for role, ids in (("ABO_TESTING", st.get("testing_campaign_ids", [])),
+                              ("CBO_SCALING", st.get("scaling_campaign_ids", []))):
+                for cid in ids:
+                    conn.execute(
+                        "INSERT OR IGNORE INTO campaign_registry(account_key,campaign_id,role,proposed_role,confidence,"
+                        "managed,confirmed_by,evidence_json,discovered_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                        (row[0], str(cid), role, role, "user_configured", 1, "v1-config",
+                         json.dumps(["configured explicitly in v1 account structure"]), ts, ts))
+        conn.execute("UPDATE migration_registry SET duplication_method='duplicate' WHERE duplication_method IS NULL")
+        conn.execute("COMMIT")
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
 
 
 def migrate(conn: sqlite3.Connection, migrations=None) -> list[int]:

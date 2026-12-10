@@ -4,7 +4,8 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from datetime import datetime, timezone
+import math
+from datetime import datetime, timedelta, timezone, tzinfo
 
 _ISO_RE = re.compile(r"^\d{4}-\d{2}-\d{2}")
 
@@ -75,3 +76,42 @@ def looks_like_injection(text: str) -> bool:
     contains instruction-like text. Flagging is informational only: nothing in
     this engine ever reads metadata text for authorization decisions."""
     return bool(text) and bool(_INJECTION_RE.search(text))
+
+
+# Asia/Manila has had no DST since 1978, so a fixed +08:00 offset is exact.
+# Used only when the IANA database is missing (common on Windows without the
+# `tzdata` package); any other zone without tzdata fails loudly.
+_FIXED_FALLBACK = {"Asia/Manila": timezone(timedelta(hours=8), "Asia/Manila"), "UTC": timezone.utc,
+                   "Etc/UTC": timezone.utc}
+
+
+def get_tz(name: str | None) -> tzinfo:
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+    name = name or "Asia/Manila"
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError):
+        if name in _FIXED_FALLBACK:
+            return _FIXED_FALLBACK[name]
+        raise ValueError(f"timezone {name!r} unavailable; install the 'tzdata' package (pip install tzdata)")
+
+
+def tz_database_available() -> bool:
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+    try:
+        ZoneInfo("America/New_York")
+        return True
+    except ZoneInfoNotFoundError:
+        return False
+
+
+def finite_number(v) -> bool:
+    """True for a real, finite int/float (bools, NaN, inf and strings are rejected)."""
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def ceil2(x: float) -> float:
+    """Round UP to 2 decimals (time remaining is never rounded down)."""
+    return math.ceil(x * 100 - 1e-9) / 100

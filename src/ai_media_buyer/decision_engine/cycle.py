@@ -23,7 +23,7 @@ from ai_media_buyer.risk_management.guard import load_permissions
 from ai_media_buyer.scheduling.schedule import SCHEDULES, next_run
 from ai_media_buyer.storage import settings
 from ai_media_buyer.storage.db import log_event, now_iso, tx
-from ai_media_buyer.util import canonical_json, sha256_hex
+from ai_media_buyer.util import canonical_json, get_tz, sha256_hex
 from ai_media_buyer.validation.schema import load_rules
 
 
@@ -56,7 +56,7 @@ def run_cycle(conn, account_key: str, snapshot: dict, kind: str = "weekly", now:
     mode = settings.account_mode(conn, account_key)
     # execution key: platform + account + workflow + reporting period (ISO week in Manila)
     if not cycle_id:
-        local = now.astimezone(__import__("zoneinfo").ZoneInfo("Asia/Manila"))
+        local = now.astimezone(get_tz("Asia/Manila"))
         cycle_id = f"{kind}-{local:%G-W%V}" if kind == "weekly" else f"{kind}-{local:%Y-%m-%d}"
     run_id = uuid.uuid4().hex[:12]
     owner = locks.acquire(conn, account_key, rules["locks"]["ttl_minutes"])

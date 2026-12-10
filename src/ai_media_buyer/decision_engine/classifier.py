@@ -7,11 +7,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
-from zoneinfo import ZoneInfo
 
 from ai_media_buyer.analytics import eligibility as elig
 from ai_media_buyer.analytics.metrics import DataQualityError, aggregate, safe_div
 from ai_media_buyer.constants import Classification as C
+from ai_media_buyer.util import get_tz
 
 DELIVERY_PROBLEM_STATUSES = {"DISAPPROVED", "WITH_ISSUES", "REJECTED", "PENDING_BILLING_INFO",
                              "AD_STATUS_REJECT", "AD_STATUS_DISABLE_BY_SYSTEM", "NOT_DELIVERING"}
@@ -55,7 +55,7 @@ def classify(ad: dict, account_cfg: dict, rules: dict, now: datetime,
     target_cpr = float(account_cfg["targets"]["target_cost_per_result"])
     target_roas = account_cfg["targets"].get("target_roas")
     value_based = objective == "purchase"
-    tz = ZoneInfo(account_cfg.get("timezone") or "Asia/Manila")
+    tz = get_tz(account_cfg.get("timezone"))
     protected_ids = protected_ids or set()
     v = Verdict(ad_id, C.MANUAL_REVIEW_REQUIRED)
 
