@@ -14,6 +14,10 @@ def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def utcnow_iso() -> str:
+    return utcnow().isoformat()
+
+
 def parse_ts(value) -> datetime | None:
     """Parse an ISO-8601 / Meta-style timestamp. Naive values are rejected
     (returns None) because a timestamp without a zone cannot be verified."""
