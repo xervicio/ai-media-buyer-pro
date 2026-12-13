@@ -194,6 +194,9 @@ def _stage_b(conn, acct, cfg, rules, copy_daily, campaign_daily, copy_age_days=1
     orig = make_ad("3001", daily=winner_daily(10))
     copy = make_ad("8888", campaign_id="800", ad_set_id="8001", budget_type="CBO", created_days_ago=copy_age_days,
                    daily=copy_daily)
+    conn.execute("INSERT OR REPLACE INTO migration_registry(account_key,original_ad_id,duplicated_ad_id,destination_ad_set_id,"
+                 "duplicated_at,status,updated_at) VALUES (?,?,?,?,?,?,?)",
+                 (acct, "3001", "8888", "8001", NOW.isoformat(), "DUPLICATED", NOW.isoformat()))
     acc_daily = account_daily if account_daily is not None else days_back(7, per_day={"spend": 3000, "results": 15, "revenue": 15000})
     return migration.stage_b(conn, acct, cfg, rules, orig, copy, campaign_daily, acc_daily, True, NOW)
 
@@ -224,7 +227,8 @@ def test_one_unprofitable_day_blocks_three_day_validation(conn, acct, cfg, rules
 def test_campaign_profitability_alone_cannot_trigger_migration(conn, acct, cfg, rules):
     weak_copy = days_back(8, per_day={"spend": 400, "results": 0.5, "revenue": 400})  # CPA 800 > 500
     res = _stage_b(conn, acct, cfg, rules, weak_copy, GOOD_CAMP)
-    assert res["conditions"]["B2_three_consecutive_profitable_days"] == "PASS"
+    # v2: the per-day window is judged on the duplicate itself, not only on the campaign
+    assert res["conditions"]["B2_three_consecutive_profitable_days"] == "FAIL"
     assert res["conditions"]["B6_individual_creative_profitability"] == "FAIL"
     assert res["result"] == "FAIL"
 

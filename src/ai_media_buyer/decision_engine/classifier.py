@@ -48,8 +48,45 @@ def _profitable_day(day: dict, target_cpr: float, target_roas: float | None, val
     return True
 
 
+MANAGED_LOSER_ROLES = {"ABO_TESTING", "CBO_SCALING"}
+
+
 def classify(ad: dict, account_cfg: dict, rules: dict, now: datetime,
              protected_ids: set | None = None, stored_state: dict | None = None) -> Verdict:
+    """v2 wrapper: performance analysis always runs (a recorded migration
+    state no longer short-circuits it), then safety overlays are applied:
+    pending/complete migration originals are never paused by the loser path,
+    only managed campaigns can yield pausable losers, only registered
+    ABO_TESTING campaigns can yield promotable winners, and unhealthy
+    tracking never produces a loser."""
+    stored_state = dict(stored_state or {})
+    mig = stored_state.pop("migration_state", None)
+    v = _classify(ad, account_cfg, rules, now, protected_ids, stored_state)
+    if v.classification == C.PROTECTED:
+        return v
+    role = ad.get("managed_role", "__unset__")
+    if role != "__unset__":
+        if role not in MANAGED_LOSER_ROLES and v.pause_allowed:
+            v.pause_allowed = False
+            v.reasons.append(f"campaign role {role or 'UNMANAGED'} is protected: no automatic pause")
+        if role != "ABO_TESTING" and v.promote_allowed:
+            v.promote_allowed = False
+            v.reasons.append(f"winners are only promoted from registered ABO_TESTING campaigns (role {role or 'UNMANAGED'})")
+    if ad.get("tracking_healthy") is False and v.classification in (C.CONFIRMED_LOSER, C.POTENTIAL_LOSER):
+        v.pause_allowed = False
+        v.classification = C.MANUAL_REVIEW_REQUIRED
+        v.reasons.append("tracking unhealthy: missing conversions cannot confirm a loser")
+    if mig in ("MIGRATION_PENDING", "MIGRATION_COMPLETE"):
+        v.flags.append(f"performance_classification={v.classification.value}")
+        v.reasons.append(f"migration state recorded as {mig}; original follows migration rules, never the loser path")
+        v.classification = C(mig)
+        v.pause_allowed = False
+        v.promote_allowed = False
+    return v
+
+
+def _classify(ad: dict, account_cfg: dict, rules: dict, now: datetime,
+              protected_ids: set | None = None, stored_state: dict | None = None) -> Verdict:
     ad_id = str(ad["ad_id"])
     objective = account_cfg["objective"]
     target_cpr = float(account_cfg["targets"]["target_cost_per_result"])
@@ -65,11 +102,6 @@ def classify(ad: dict, account_cfg: dict, rules: dict, now: datetime,
         return v
 
     stored_state = stored_state or {}
-    mig = stored_state.get("migration_state")
-    if mig in ("MIGRATION_PENDING", "MIGRATION_COMPLETE"):
-        v.classification = C(mig)
-        v.reasons = [f"migration state recorded as {mig}"]
-        return v
 
     status = str(ad.get("effective_status") or ad.get("status") or "").upper()
     if status in DELIVERY_PROBLEM_STATUSES:
@@ -170,6 +202,8 @@ def classify(ad: dict, account_cfg: dict, rules: dict, now: datetime,
         _profitable_day(d, target_cpr, float(target_roas) if target_roas else None, value_based) for d in last_days)
     winner_checks["last_days_profitable"] = validation_ok
 
+    deteriorating = _fatigue(t.daily, rules["fatigue"], value_based)
+    winner_checks["not_deteriorating"] = not deteriorating
     if all(winner_checks.values()):
         v.promote_allowed = True
         if t.results >= W["preferred_conversions"]:
@@ -180,6 +214,8 @@ def classify(ad: dict, account_cfg: dict, rules: dict, now: datetime,
         return v
     if winner_checks["cost_on_target"] and winner_checks["roas_on_target"]:
         v.classification = C.POTENTIAL_WINNER
+        if deteriorating:
+            v.flags.extend(deteriorating)
         v.reasons = ["on target but not validated: " + ", ".join(k for k, ok in winner_checks.items() if not ok)]
         return v
     v.classification = C.TESTING

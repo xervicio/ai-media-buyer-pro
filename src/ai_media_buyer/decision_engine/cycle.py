@@ -16,10 +16,11 @@ from ai_media_buyer.analytics.metrics import DataQualityError, aggregate, safe_d
 from ai_media_buyer.campaign_management import actions as act
 from ai_media_buyer.campaign_management.accounts import get_account
 from ai_media_buyer.constants import Classification as C
-from ai_media_buyer.decision_engine import migration, scaling
+from ai_media_buyer.decision_engine import destination, migration, scaling
+from ai_media_buyer.discovery.campaigns import managed_role
 from ai_media_buyer.decision_engine.classifier import classify
 from ai_media_buyer.risk_management import locks
-from ai_media_buyer.risk_management.guard import load_permissions
+from ai_media_buyer.risk_management.guard import lineage, load_permissions
 from ai_media_buyer.scheduling.schedule import SCHEDULES, next_run
 from ai_media_buyer.storage import settings
 from ai_media_buyer.storage.db import log_event, now_iso, tx
@@ -44,7 +45,11 @@ def in_catch_up_window(now: datetime, hours: float) -> bool:
 
 
 def run_cycle(conn, account_key: str, snapshot: dict, kind: str = "weekly", now: datetime | None = None,
-              cycle_id: str | None = None, read_only: bool = False, scheduled: bool = False) -> dict:
+              cycle_id: str | None = None, read_only: bool = False, scheduled: bool = False, context=None) -> dict:
+    """With `context` (an ExecutionContext from `amb run start`), the cycle runs
+    inside that workflow's lock and immutable context: it does not take its
+    own lock, and every planned action carries the context's run_id, mode and
+    restrictions. Without it (legacy/one-shot), it takes a lock for itself."""
     now = now or datetime.now(timezone.utc)
     account = get_account(conn, account_key)
     cfg = account["config"]
@@ -54,19 +59,33 @@ def run_cycle(conn, account_key: str, snapshot: dict, kind: str = "weekly", now:
     if account["status"] != "active":
         raise CycleBlocked("account suspended")
     mode = settings.account_mode(conn, account_key)
+    if context is not None:
+        if context.account_key != account_key:
+            raise CycleBlocked("execution context belongs to a different account")
+        mode = context.mode
+        read_only = read_only or context.read_only
+        scheduled = scheduled or context.origin == "scheduled"
     # execution key: platform + account + workflow + reporting period (ISO week in Manila)
     if not cycle_id:
         local = now.astimezone(get_tz("Asia/Manila"))
         cycle_id = f"{kind}-{local:%G-W%V}" if kind == "weekly" else f"{kind}-{local:%Y-%m-%d}"
-    run_id = uuid.uuid4().hex[:12]
-    owner = locks.acquire(conn, account_key, rules["locks"]["ttl_minutes"])
+    if context is not None:
+        run_id = context.run_id
+        h = locks.live_holder(conn, account_key, now)
+        if not h or h.get("run_id") != run_id:
+            raise CycleBlocked("this run does not hold the account lock (start the run with `amb run start`)")
+        owner = None
+        locks.heartbeat(conn, account_key, h["owner"], stage="analysis", ttl_minutes=rules["locks"]["ttl_minutes"], now=now)
+    else:
+        run_id = uuid.uuid4().hex[:12]
+        owner = locks.acquire(conn, account_key, rules["locks"]["ttl_minutes"], now=now)
     try:
         with tx(conn):
-            conn.execute("INSERT INTO run_log(run_id,account_key,kind,mode,started_at,status) VALUES (?,?,?,?,?,?)",
+            conn.execute("INSERT OR REPLACE INTO run_log(run_id,account_key,kind,mode,started_at,status) VALUES (?,?,?,?,?,?)",
                          (run_id, account_key, kind, mode, now.isoformat(), "running"))
             conn.execute("INSERT INTO performance_snapshots(account_key,run_id,captured_at,sha256,snapshot_json) VALUES (?,?,?,?,?)",
                          (account_key, run_id, now.isoformat(), sha256_hex(canonical_json(snapshot)), canonical_json(snapshot)))
-        out = _cycle(conn, account, cfg, rules, snapshot, now, cycle_id, mode, kind, read_only, scheduled)
+        out = _cycle(conn, account, cfg, rules, snapshot, now, cycle_id, mode, kind, read_only, scheduled, context)
         out.update({"run_id": run_id, "cycle_id": cycle_id, "mode": mode, "account_key": account_key, "kind": kind})
         with tx(conn):
             conn.execute("UPDATE run_log SET finished_at=?, status='ok', summary=? WHERE run_id=?",
@@ -78,7 +97,25 @@ def run_cycle(conn, account_key: str, snapshot: dict, kind: str = "weekly", now:
                          (now_iso(), json.dumps({"error": str(ex)[:500]}), run_id))
         raise
     finally:
-        locks.release(conn, account_key, owner)
+        if owner:
+            locks.release(conn, account_key, owner)
+
+
+def _select_destination(ad: dict, scaling_campaign: dict, rules: dict, cfg: dict):
+    """Automatic CBO destination: evaluate the campaign's discovered groups;
+    fall back to a destination recorded during discovery/confirmation."""
+    groups = scaling_campaign.get("groups")
+    if groups:
+        src = ad.get("delivery") or {}
+        res = destination.evaluate(src, groups, rules.get("migration", {}).get("max_ads_per_destination_ad_set", 6),
+                                   float(cfg["targets"]["target_cost_per_result"]))
+        if res["decision"] == "use_existing":
+            return str(res["group_id"]), res
+        return None, res
+    dest = scaling_campaign.get("destination_ad_set_id")
+    if dest:
+        return str(dest), {"decision": "use_existing", "group_id": dest}
+    return None, {"decision": "none", "reason": "no destination group discovered in the CBO scaling campaign"}
 
 
 def _incident(conn, key, now, severity, kind, detail):
@@ -114,7 +151,7 @@ def _detect_emergencies(conn, key, snapshot, rules, cfg, now) -> list:
     return out
 
 
-def _cycle(conn, account, cfg, rules, snapshot, now, cycle_id, mode, kind, read_only, scheduled):
+def _cycle(conn, account, cfg, rules, snapshot, now, cycle_id, mode, kind, read_only, scheduled, context=None):
     key = account["account_key"]
     platform = account["platform"]
     perms = load_permissions(conn, key)
@@ -138,6 +175,8 @@ def _cycle(conn, account, cfg, rules, snapshot, now, cycle_id, mode, kind, read_
         writes_ok = False
         notes.append("Started outside the weekly catch-up window: read-only analysis; launches wait for next window.")
     emergencies = _detect_emergencies(conn, key, snapshot, rules, cfg, now)
+    if context is not None and context.emergency:
+        scaling_ok = False
     if emergencies:
         scaling_ok = False
         if any(k == "connector_failure" for _, k, _ in emergencies):
@@ -149,6 +188,10 @@ def _cycle(conn, account, cfg, rules, snapshot, now, cycle_id, mode, kind, read_
     by_id = {str(a["ad_id"]): a for a in ads}
     verdicts = {}
     for ad in ads:
+        # v2: campaign role comes from the persisted discovery registry, never from names
+        ad["managed_role"] = managed_role(conn, key, ad.get("campaign_id"))
+        if snapshot.get("tracking_healthy") is False:
+            ad["tracking_healthy"] = False
         st = _stored_state(conn, key, str(ad["ad_id"]))
         v = classify(ad, cfg, rules, now, protected, st)
         verdicts[str(ad["ad_id"])] = v
@@ -164,7 +207,13 @@ def _cycle(conn, account, cfg, rules, snapshot, now, cycle_id, mode, kind, read_
             skipped.append({"action_type": a_type, "target_id": target,
                             "reason": "writes disabled this run" if not writes_ok else "daily monitor: recommendation only"})
             return None
-        res = act.plan(conn, key, a_type, target, params, rules, cycle_id, reason, now, delta)
+        if platform == "tiktok" and "family" not in params:
+            lin = lineage(snapshot, target) or {}
+            camp = next((c for c in snapshot.get("campaigns", []) if str(c.get("campaign_id")) == str(lin.get("campaign_id") or target)), {})
+            fam = lin.get("family") or camp.get("family")
+            if fam:  # unknown family stays unset -> the call builder refuses (fail closed)
+                params = dict(params, family=fam)
+        res = act.plan(conn, key, a_type, target, params, rules, cycle_id, reason, now, delta, context=context)
         planned.append(res)
         return res
 
@@ -237,13 +286,26 @@ def _cycle(conn, account, cfg, rules, snapshot, now, cycle_id, mode, kind, read_
             if not scaling_ok:
                 skipped.append({"action_type": "duplicate_ad_to_campaign", "target_id": ad_id, "reason": "emergency"})
                 continue
+            dest_id, dest_note = _select_destination(ad, scaling_campaign, rules, cfg)
+            if dest_id is None:
+                if dest_note.get("decision") == "create_group" and scaling_ok:
+                    plan("create_ad_set", str(scaling_campaign["campaign_id"]),
+                         {"campaign_id": str(scaling_campaign["campaign_id"]), "template_group_id": dest_note.get("template_group_id"),
+                          "purpose": "cbo_destination"},
+                         "compatible CBO groups are full; new group inside the EXISTING CBO campaign (needs authorization)")
+                notes.append(f"Winner {ad_id}: {dest_note.get('reason')}")
+                continue
             if platform == "meta":
-                plan("duplicate_ad_to_campaign", ad_id, {"destination_ad_set_id": str(scaling_campaign["destination_ad_set_id"]),
+                plan("duplicate_ad_to_campaign", ad_id, {"destination_ad_set_id": dest_id,
                                                           "campaign_id": ad.get("campaign_id"), "ad_set_id": ad.get("ad_set_id")},
                      "validated winner promotion into CBO scaling")
             else:
-                notes.append(f"TikTok ad {ad_id} is migration-eligible; the connector has no copy tool, so this "
-                             "requires an approved create_ad that reuses the original material/Spark post.")
+                # TikTok has no single-ad copy: recreate the ad in the CBO group
+                # (records a migration entry exactly like a duplicate on completion)
+                plan("recreate_ad", ad_id, {"destination_ad_group_id": dest_id, "campaign_id": ad.get("campaign_id"),
+                                            "ad_set_id": ad.get("ad_set_id"),
+                                            "destination_campaign_id": str(scaling_campaign["campaign_id"])},
+                     "validated winner recreation into CBO scaling (TikTok has no ad copy tool)")
 
     # ---- Phase 7: vertical scaling -------------------------------------------
     total = snapshot.get("account_total_daily_budget")
