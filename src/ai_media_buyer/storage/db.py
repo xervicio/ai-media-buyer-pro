@@ -293,6 +293,17 @@ MIGRATIONS: list[tuple[int, str, str]] = [
     ALTER TABLE migration_registry ADD COLUMN conditions_json TEXT;
     ALTER TABLE migration_registry ADD COLUMN post_migration_json TEXT
     """),
+    (4, "v2_migration_failures", """
+    CREATE TABLE IF NOT EXISTS migration_failures (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        account_key TEXT NOT NULL,
+        original_ad_id TEXT,
+        action_id TEXT,
+        failed_at TEXT NOT NULL,
+        detail TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_migfail_acct ON migration_failures(account_key, original_ad_id)
+    """),
 ]
 
 

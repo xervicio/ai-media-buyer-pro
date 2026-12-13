@@ -15,7 +15,7 @@ from ai_media_buyer.decision_engine.cycle import CycleBlocked, run_cycle
 from ai_media_buyer.storage import db, settings
 from ai_media_buyer.validation.schema import validate_account_config
 
-from conftest import NOW, ROOT, call_input, days_back, make_ad, seed_snapshot, seed_verdict, snapshot, winner_daily
+from conftest import refresh_snapshot, NOW, ROOT, call_input, days_back, make_ad, seed_snapshot, seed_verdict, snapshot, winner_daily
 
 HOOK = ROOT / "hooks" / "write_guard.py"
 AMB = ROOT / "scripts" / "amb.py"
@@ -48,9 +48,10 @@ def test_hook_allows_exact_approved_write_once(conn, acct, cfg, rules, home):
     a = actions.plan(conn, acct, "pause_ad", "2001", {"reason_code": "performance"}, rules, "h")
     tin = call_input(a)
     tin["client_conversation_id"] = "ABCDEFGHIJKLMNOPQRST"  # extra connector bookkeeping fields are fine
+    refresh_snapshot(conn, acct)  # dispatch revalidates against a fresh platform snapshot
     # a differently-prefixed connector name (e.g. claude.ai connector) is recognised too
     first = run_hook({"tool_name": "mcp__claude_ai_FACEBOOK_ADS__ads_update_entity", "tool_input": tin}, home)
-    assert first["permissionDecision"] == "allow"
+    assert first["permissionDecision"] == "allow", first
     second = run_hook({"tool_name": "mcp__FACEBOOK_ADS__ads_update_entity", "tool_input": tin}, home)
     assert second["permissionDecision"] == "deny"
 

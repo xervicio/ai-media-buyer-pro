@@ -108,7 +108,7 @@ def test_profitable_winner_is_duplicated_into_existing_cbo(conn, acct, cfg, rule
     settings.set_account_mode(conn, acct, "autonomous")
     out = run_cycle(conn, acct, _scaling_snapshot(acct, [w]), now=NOW)
     dups = [a for a in out["actions"] if a["action_type"] == "duplicate_ad_to_campaign"]
-    assert len(dups) == 1 and dups[0]["status"] == "approved"
+    assert len(dups) == 1 and dups[0]["status"] == "approved", dups[0]["block_reasons"]
     assert json.loads(dups[0]["match_json"])["copy_requests"][0]["destination_parent_id"] == "8001"
     assert not any(a["action_type"] == "create_campaign" for a in out["actions"])  # reused, not created
 
@@ -131,6 +131,8 @@ def test_previously_duplicated_winner_not_duplicated_again(conn, acct, cfg, rule
 # 10
 def test_cbo_created_only_when_prerequisites_pass(conn, acct, cfg, rules):
     settings.set_account_mode(conn, acct, "supervised")
+    cfg["structure"]["scaling_campaign_ids"] = []  # no CBO scaling campaign registered for this account
+    accounts.update_account(conn, acct, cfg)
     w1 = make_ad("3001", daily=winner_daily(10))
     # allow_create_cbo false -> never
     out = run_cycle(conn, acct, snapshot(acct, [w1]), now=NOW)
@@ -259,8 +261,9 @@ def test_budget_increase_over_limits_blocked(conn, acct, cfg, rules):
     wrong_old = actions.plan(conn, acct, "increase_budget", "804", {"level": "campaign", "old_budget": 1300, "new_budget": 1400,
                              "account_total_daily_budget": 19950}, rules, "c1", now=NOW)
     assert wrong_old["status"] == "blocked" and "does not match" in wrong_old["block_reasons"]
-    seed_snapshot(conn, acct, [{"campaign_id": "804", "daily_budget": 1000}], total=5000)
-    ok = actions.plan(conn, acct, "increase_budget", "804", {"level": "campaign", "old_budget": 1000, "new_budget": 1150,
+    # v2: only managed campaigns (800 is the registered CBO_SCALING campaign) may be scaled
+    seed_snapshot(conn, acct, [{"campaign_id": "800", "daily_budget": 1000}], total=5000)
+    ok = actions.plan(conn, acct, "increase_budget", "800", {"level": "campaign", "old_budget": 1000, "new_budget": 1150,
                       "account_total_daily_budget": 5000}, rules, "c2", now=NOW)
     assert ok["status"] == "approved", ok["block_reasons"]
 

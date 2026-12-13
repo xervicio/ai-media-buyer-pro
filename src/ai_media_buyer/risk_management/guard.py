@@ -14,11 +14,46 @@ from ai_media_buyer.constants import FORBIDDEN_ACTIONS, SEPARATE_AUTH_ACTIONS
 from ai_media_buyer.storage import settings
 
 KNOWN_ACTIONS = {
-    "pause_ad", "pause_ad_set", "increase_budget", "decrease_budget", "duplicate_ad_to_campaign",
-    "create_ad", "create_ad_set", "create_campaign", "upload_creative", "enable_ad",
-    *SEPARATE_AUTH_ACTIONS,
+    "pause_ad", "pause_ad_set", "increase_budget", "decrease_budget", "increase_campaign_budget",
+    "decrease_campaign_budget", "duplicate_ad_to_campaign", "recreate_ad", "create_ad", "create_ad_set",
+    "create_campaign", "upload_creative", "upload_image", "finalize_upload", "enable_ad", "enable_ad_set",
+    "enable_campaign", *SEPARATE_AUTH_ACTIONS,
 }
-BUDGET_ACTIONS = {"increase_budget", "decrease_budget"}
+BUDGET_ACTIONS = {"increase_budget", "decrease_budget", "increase_campaign_budget", "decrease_campaign_budget"}
+# actions on an EXISTING entity: its lineage must be verified against the
+# latest platform snapshot and its campaign must be managed
+EXISTING_ENTITY_ACTIONS = {"pause_ad", "pause_ad_set", "increase_budget", "decrease_budget",
+                           "increase_campaign_budget", "decrease_campaign_budget", "enable_ad", "enable_ad_set",
+                           "enable_campaign", "duplicate_ad_to_campaign", "recreate_ad"}
+MANAGED_MODIFY_ROLES = {"ABO_TESTING", "CBO_SCALING"}
+
+
+def latest_snapshot(conn, account_key: str):
+    row = conn.execute("SELECT id, captured_at, snapshot_json FROM performance_snapshots WHERE account_key=? "
+                       "ORDER BY id DESC LIMIT 1", (account_key,)).fetchone()
+    if not row:
+        return None, None, None
+    return json.loads(row["snapshot_json"]), row["id"], row["captured_at"]
+
+
+def lineage(snapshot: dict | None, entity_id: str) -> dict | None:
+    """Where an entity lives according to the platform snapshot (never
+    according to caller-supplied params)."""
+    if not snapshot:
+        return None
+    eid = str(entity_id)
+    for a in snapshot.get("ads") or []:
+        if str(a.get("ad_id")) == eid:
+            return {"level": "ad", "campaign_id": str(a.get("campaign_id")), "ad_set_id": str(a.get("ad_set_id")),
+                    "family": a.get("family")}
+    for s in snapshot.get("ad_sets") or []:
+        if str(s.get("ad_set_id")) == eid:
+            return {"level": "ad_set", "campaign_id": str(s.get("campaign_id")), "ad_set_id": eid,
+                    "family": s.get("family")}
+    for c in snapshot.get("campaigns") or []:
+        if str(c.get("campaign_id")) == eid:
+            return {"level": "campaign", "campaign_id": eid, "ad_set_id": None, "family": c.get("family")}
+    return None
 
 
 @dataclass
@@ -80,8 +115,10 @@ def validate_action(conn, account: dict, action: dict, rules: dict, now: datetim
             block("target is a protected entity; requires separate authorization (deactivate_protected)")
         elif a_type not in ("duplicate_ad_to_campaign",):  # copying a protected winner out is read-only for it
             block("target is a protected entity and may not be modified")
+    # 4b. V2 ownership / managed-campaign / capability / execution context
+    _v2_checks(conn, account, action, rules, now, r, block)
     # 5. budgets
-    if a_type in BUDGET_ACTIONS:
+    if a_type in BUDGET_ACTIONS and a_type in ("increase_budget", "decrease_budget"):
         bl = cfg["budget_limits"]
         old, new = params.get("old_budget"), params.get("new_budget")
         if not isinstance(old, (int, float)) or not isinstance(new, (int, float)) or new <= 0:
@@ -167,6 +204,76 @@ def validate_action(conn, account: dict, action: dict, rules: dict, now: datetim
         if n >= cap:
             block(f"max_actions_per_cycle {cap} reached")
     return r
+
+
+def _v2_checks(conn, account, action, rules, now, r, block):
+    from ai_media_buyer.discovery.campaigns import managed_role
+
+    key = account["account_key"]
+    a_type = action.get("action_type")
+    params = action.get("params") or {}
+    target = str(action.get("target_id"))
+    ctx = action.get("context") or {}
+    if ctx:
+        if ctx.get("account_key") not in (None, key):
+            block("execution context belongs to a different account")
+        if ctx.get("kill_switch"):
+            block("execution context: kill switch was active when the run started")
+    snap, snap_id, captured = latest_snapshot(conn, key)
+    if a_type in EXISTING_ENTITY_ACTIONS:
+        lin = lineage(snap, target)
+        if lin is None and a_type in ("increase_campaign_budget", "decrease_campaign_budget", "enable_campaign"):
+            lin = {"level": "campaign", "campaign_id": target} if managed_role(conn, key, target) else None
+        if lin is None:
+            block("target entity not found in this account's latest platform snapshot; ownership unverified")
+        else:
+            for k in ("campaign_id", "ad_set_id"):
+                if params.get(k) not in (None, "") and lin.get(k) not in (None, "None") and str(params[k]) != lin[k]:
+                    block(f"params.{k} disagrees with the platform snapshot")
+            role = managed_role(conn, key, lin["campaign_id"])
+            if a_type in ("duplicate_ad_to_campaign", "recreate_ad"):
+                if role != "ABO_TESTING" and not (params.get("legacy_copy_authorized") and role is None):
+                    block("winner source campaign is not a registered ABO_TESTING campaign")
+            elif role not in MANAGED_MODIFY_ROLES:
+                block(f"campaign {lin['campaign_id']} is not a managed ABO_TESTING/CBO_SCALING campaign "
+                      "(unknown, unmanaged and legacy campaigns are protected)")
+    if a_type in ("create_ad_set", "create_ad"):
+        spec = params.get("tool_input") or {}
+        parent_c = spec.get("campaign_id")
+        parent_g = spec.get("ad_set_id") or spec.get("adgroup_id")
+        if parent_c is not None and managed_role(conn, key, parent_c) not in MANAGED_MODIFY_ROLES:
+            block(f"parent campaign {parent_c} is not a managed campaign of this account")
+        if parent_g is not None:
+            lin = lineage(snap, parent_g)
+            pending = conn.execute("SELECT 1 FROM actions WHERE account_key=? AND status='executed' AND "
+                                   "json_extract(result_json,'$.new_ad_set_id')=?", (key, str(parent_g))).fetchone()
+            if lin is None and not pending:
+                block(f"parent group {parent_g} not found in this account's snapshot or verified creations")
+            elif lin is not None and managed_role(conn, key, lin["campaign_id"]) not in MANAGED_MODIFY_ROLES:
+                block(f"parent group {parent_g} belongs to an unmanaged campaign")
+    if a_type == "duplicate_ad_to_campaign" and params.get("destination_ad_set_id"):
+        dest = str(params["destination_ad_set_id"])
+        lin = lineage(snap, dest)
+        if lin is None or managed_role(conn, key, lin["campaign_id"]) != "CBO_SCALING":
+            block("destination group is not inside a managed CBO_SCALING campaign of this account")
+    if a_type == "recreate_ad":
+        dest = str((params.get("tool_input") or {}).get("adgroup_id") or "")
+        lin = lineage(snap, dest)
+        if lin is None or managed_role(conn, key, lin["campaign_id"]) != "CBO_SCALING":
+            block("recreation destination group is not inside a managed CBO_SCALING campaign")
+        if conn.execute("SELECT 1 FROM migration_registry WHERE account_key=? AND original_ad_id=?", (key, target)).fetchone():
+            block("ad was already migrated")
+        st = conn.execute("SELECT classification FROM ad_state WHERE account_key=? AND ad_id=?", (key, target)).fetchone()
+        if not st or st["classification"] not in ("VALIDATED_WINNER", "SCALING_WINNER"):
+            block("recreation requires an engine-recorded validated winner")
+    # runtime capability state (autonomous runs need VERIFIED_AUTONOMOUS)
+    if account.get("_check_capabilities"):
+        from ai_media_buyer.adapters import runtime_caps
+        op = a_type if account["platform"] != "tiktok" else f"{a_type}__{'sp' if params.get('family') == 'smart_plus' else 'std'}"
+        ok, why = runtime_caps.check_write(conn, account["platform"], account["config"]["account_id"], op,
+                                           autonomous=bool(account.get("_autonomous")))
+        if not ok:
+            block(why)
 
 
 # Conservative defaults until the user stores explicit permissions: only

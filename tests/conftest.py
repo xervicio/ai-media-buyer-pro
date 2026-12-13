@@ -46,9 +46,61 @@ def cfg():
     return copy.deepcopy(BASE_CFG)
 
 
+# Platform lineage of the synthetic entities used throughout the tests.  v2's
+# guard resolves every existing entity against the latest platform snapshot
+# (never against caller-supplied params), so the fixture account starts with
+# a snapshot describing them.
+BASE_ADS = [{"ad_id": a, "ad_set_id": s, "campaign_id": c, "status": "ACTIVE"} for a, s, c in [
+    ("1001", "9001", "900"), ("2001", "9001", "900"), ("2002", "9001", "900"), ("2999", "9001", "900"),
+    ("3001", "9002", "900"), ("3002", "9002", "900"), ("7001", "7100", "700")]]
+BASE_AD_SETS = [{"ad_set_id": s, "campaign_id": c, "status": "ACTIVE", "daily_budget": b} for s, c, b in [
+    ("9001", "900", 100), ("9002", "900", 100), ("8001", "800", None), ("8100", "800", None), ("7100", "700", 100)]]
+BASE_CAMPAIGNS = [{"campaign_id": "900", "budget_type": "ABO", "status": "ACTIVE"},
+                  {"campaign_id": "800", "budget_type": "CBO", "status": "ACTIVE", "daily_budget": 1000},
+                  {"campaign_id": "700", "budget_type": "ABO", "status": "ACTIVE"}]
+
+
+def _with_lineage(s: dict, include_ads: bool = True) -> dict:
+    s = dict(s)
+    ads = list(s.get("ads") or [])
+    have = {str(a.get("ad_id")) for a in ads}
+    if include_ads:
+        ads += [dict(a) for a in BASE_ADS if a["ad_id"] not in have]
+    sets = list(s.get("ad_sets") or [])
+    have = {str(x.get("ad_set_id")) for x in sets}
+    sets += [dict(x) for x in BASE_AD_SETS if x["ad_set_id"] not in have]
+    base_c = {x["campaign_id"]: x for x in BASE_CAMPAIGNS}
+    camps = [dict(base_c.get(str(x.get("campaign_id")), {}), **x) for x in (s.get("campaigns") or [])]
+    have = {str(x.get("campaign_id")) for x in camps}
+    camps += [dict(x) for x in BASE_CAMPAIGNS if x["campaign_id"] not in have]
+    s.update({"ads": ads, "ad_sets": sets, "campaigns": camps})
+    return s
+
+
 @pytest.fixture
 def acct(conn, cfg):
-    return accounts.add_account(conn, cfg)
+    key = accounts.add_account(conn, cfg)
+    s = _with_lineage({"account_key": key, "account_total_daily_budget": 5000})
+    conn.execute("INSERT INTO performance_snapshots(account_key,run_id,captured_at,sha256,snapshot_json) VALUES (?,?,?,?,?)",
+                 (key, "lineage", NOW.isoformat(), "x", json.dumps(s)))
+    verify_caps(conn, key)
+    return key
+
+
+def verify_caps(conn, key, autonomous=True):
+    """Simulate a completed verify-connectors run (synthetic schemas) and,
+    optionally, the one-time autonomy grant's capability promotion."""
+    from ai_media_buyer.adapters import capabilities, runtime_caps
+    platform, account_id = key.split(":", 1)
+    tools = {}
+    for op, tool in capabilities.CAPABILITIES[platform].items():
+        if tool:
+            tools[tool] = None
+    runtime_caps.ingest_tool_list(conn, platform, account_id, tools)
+    if autonomous:
+        runtime_caps.mark_autonomous(conn, runtime_caps.scope_for(platform, account_id),
+                                     [op.split("__")[0] for op in capabilities.CAPABILITIES[platform]] +
+                                     list(capabilities.CAPABILITIES[platform]))
 
 
 def ts(dt):
@@ -93,7 +145,8 @@ def snapshot(key, ads, **extra):
     s = {"account_key": key, "captured_at": NOW.isoformat(), "account_total_daily_budget": 5000,
          "tracking_healthy": True, "ads": ads, "campaigns": [], "campaign_daily": {}, "account_daily": []}
     s.update(extra)
-    return s
+    # real normalized snapshots carry ad-set/campaign lineage; ads stay exactly as given
+    return _with_lineage(s, include_ads=False)
 
 
 def call_input(action):
@@ -111,6 +164,15 @@ def seed_verdict(conn, key, ad_id, classification="CONFIRMED_LOSER", pause_allow
 
 
 def seed_snapshot(conn, key, campaigns, total=5000):
-    s = {"account_key": key, "campaigns": campaigns, "account_total_daily_budget": total}
+    s = _with_lineage({"account_key": key, "campaigns": campaigns, "account_total_daily_budget": total})
     conn.execute("INSERT INTO performance_snapshots(account_key,run_id,captured_at,sha256,snapshot_json) VALUES (?,?,?,?,?)",
                  (key, "seed", NOW.isoformat(), "x", json.dumps(s)))
+
+
+def refresh_snapshot(conn, key, when=None):
+    """A freshly captured platform snapshot (what a run does before dispatch)."""
+    when = when or datetime.now(timezone.utc)
+    s = _with_lineage({"account_key": key, "account_total_daily_budget": 5000})
+    conn.execute("INSERT INTO performance_snapshots(account_key,run_id,captured_at,sha256,snapshot_json) VALUES (?,?,?,?,?)",
+                 (key, "refresh", when.isoformat(), "x", json.dumps(s)))
+    conn.commit()
