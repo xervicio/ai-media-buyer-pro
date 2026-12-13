@@ -1,0 +1,19 @@
+#!/bin/sh
+# Cross-platform Python launcher for hooks and scheduled tasks.
+# Finds Python 3.10+ as python3, python or the Windows `py -3` launcher.
+# Paths with spaces are passed through quoted. If no suitable Python exists,
+# a PreToolUse hook call fails CLOSED (deny) instead of silently allowing.
+for cand in "python3" "python" "py -3"; do
+  # shellcheck disable=SC2086
+  if $cand -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)' >/dev/null 2>&1; then
+    # shellcheck disable=SC2086
+    exec $cand "$@"
+  fi
+done
+case "$1" in
+  *write_guard.py)
+    printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"[ai-media-buyer-pro] Python 3.10+ not found; writes refused (fail closed). Install Python 3.10+."}}'
+    exit 0 ;;
+esac
+echo "ai-media-buyer-pro: Python 3.10+ not found (tried python3, python, py -3)" >&2
+exit 127

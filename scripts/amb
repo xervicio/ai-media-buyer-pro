@@ -1,5 +1,5 @@
-#!/usr/bin/env bash
-# Wrapper so skills can call `${CLAUDE_PLUGIN_ROOT}/scripts/amb <args>`.
-set -euo pipefail
-DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-exec python3 "$DIR/amb.py" "$@"
+#!/bin/sh
+# Wrapper so skills can call `${CLAUDE_PLUGIN_ROOT}/scripts/amb <args>` on
+# Linux, macOS and Windows (Git Bash, which Claude Code uses on Windows).
+DIR="$(cd "$(dirname "$0")" && pwd)"
+exec sh "$DIR/pyrun" "$DIR/amb.py" "$@"

@@ -3,9 +3,9 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "mcp__.*|Bash|Write|Edit|MultiEdit|NotebookEdit",
+        "matcher": "mcp__.*|Bash|Write|Edit|MultiEdit|NotebookEdit|computer",
         "hooks": [
-          {"type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/write_guard.py\"", "timeout": 30}
+          {"type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/scripts/pyrun\" \"${CLAUDE_PLUGIN_ROOT}/hooks/write_guard.py\"", "timeout": 30}
         ]
       }
     ]

@@ -9,6 +9,9 @@
   disable the kill switch, set permissions, restore state, or touch the
   state DB directly): ASK, so a human must confirm in the permission prompt.
   In unattended scheduled runs nobody can confirm, so these cannot happen.
+* Browser fallbacks (Claude in Chrome / built-in browser / computer use)
+  that would interact with an ads-manager page: ASK. Browser writes always
+  stay supervised and never bypass this guard, login, CAPTCHA or approvals.
 * Everything else: no opinion (normal Claude Code permissions apply).
 """
 import json
@@ -22,9 +25,14 @@ sys.path.insert(0, str(ROOT / "src"))
 
 AUTHORITY_BASH = re.compile(
     r"(amb(\.py)?\b[^\n|;&]*\b(action\s+approve|mode\s+\S+\s+(supervised|autonomous)|kill-switch\s+off|"
-    r"permissions\s+set|restore|account\s+(update|resume)|lock\s+clear))|(state\.sqlite3)|(AMB_HOME=)|"
+    r"permissions\s+set|restore|account\s+(update|resume)|lock\s+clear|autonomy\s+grant|caps\s+revalidate|"
+    r"discover\s+confirm|creative\s+transition\s+\S+\s+\S+\s+\S+.*--human-release))|(state\.sqlite3)|(AMB_HOME=)|"
     r"(ai_media_buyer)|(\.ai-media-buyer-pro/(?!reports/|tmp/))"
 )
+ADS_DOMAINS = re.compile(r"(adsmanager\.facebook\.com|business\.facebook\.com|facebook\.com/adsmanager|"
+                        r"ads\.tiktok\.com|business\.tiktok\.com)", re.I)
+BROWSER_TOOL = re.compile(r"(claude-in-chrome|Claude_Browser|computer-use|remote-devices__computer)", re.I)
+BROWSER_READ_ONLY = re.compile(r"(screenshot|read_page|get_page_text|tabs_context|read_console|find|get_url)", re.I)
 PROTECTED_PATH = re.compile(r"\.ai-media-buyer-pro/(?!reports/|tmp/)|/ai-media-buyer-pro/(src|hooks|scripts|config)/|ai_media_buyer")
 
 
@@ -50,6 +58,11 @@ def main():
         cmd = str(tin.get("command", ""))
         if AUTHORITY_BASH.search(cmd):
             emit("ask", "this command changes AI Media Buyer Pro authority or state; a human must confirm it")
+        sys.exit(0)
+    if BROWSER_TOOL.search(tool):
+        if not BROWSER_READ_ONLY.search(tool.split("__")[-1]) and (
+                ADS_DOMAINS.search(json.dumps(tin)) or os.environ.get("AMB_ACTIVE_RUN")):
+            emit("ask", "browser fallback on an ads manager page: browser writes are always supervised by a human")
         sys.exit(0)
     try:
         from ai_media_buyer.adapters.capabilities import account_from_input, classify_tool

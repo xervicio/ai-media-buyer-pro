@@ -1,0 +1,89 @@
+name: CI
+
+on:
+  push:
+    branches: [main, "feature/**"]
+  pull_request:
+
+# minimum required permissions: read the code, nothing else
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: tests (${{ matrix.os }}, py${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python: ["3.10", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install test tools (tzdata for Windows timezone database)
+        run: python -m pip install --disable-pip-version-check -q pytest tzdata
+      - name: Unit, integration and regression tests (synthetic data, mocked connectors)
+        env:
+          AMB_HOME: ${{ runner.temp }}/amb state
+        run: python -m pytest -q tests
+      - name: CLI smoke test (paths with spaces)
+        shell: bash
+        env:
+          AMB_HOME: ${{ runner.temp }}/amb smoke
+        run: |
+          sh scripts/amb version
+          sh scripts/amb doctor > /dev/null
+      - name: Windows launchers
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          AMB_HOME: ${{ runner.temp }}\amb ps
+        run: |
+          & .\scripts\amb.ps1 version
+          cmd /c scripts\amb.cmd version
+
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Manifest, marketplace, skill and schema validation
+        run: python scripts/validate_plugin.py
+      - name: Static analysis
+        run: |
+          python -m pip install -q ruff
+          python -m compileall -q src scripts hooks
+          ruff check --select E9,F63,F7,F82,F401,B006,B008 --exit-zero src scripts hooks
+          ruff check --select E9,F63,F7,F82 src scripts hooks
+
+  secret-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Gitleaks (no output of matched values to logs)
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITLEAKS_ENABLE_COMMENTS: "false"
+          GITLEAKS_ENABLE_UPLOAD_ARTIFACT: "false"
+          GITLEAKS_ENABLE_SUMMARY: "false"
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Repository hygiene (no runtime account data committed)
+        run: |
+          if git ls-files | grep -Ei '(\.sqlite3|\.db|\.env|credentials.*\.json|token.*\.json|\.pem|\.key)$'; then
+            echo "runtime or secret files are tracked"; exit 1; fi

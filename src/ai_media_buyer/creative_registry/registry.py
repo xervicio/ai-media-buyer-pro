@@ -120,8 +120,13 @@ def _owned(conn, account_key, uid):
     return row
 
 
+_FROM_V1 = {"registered": "REGISTERED", "testing": "TESTING", "tested": "TESTED",
+            "quarantined": "QUARANTINED", "rejected": "FAILED_PERMANENT"}
+
+
 def lifecycle_of(row) -> str:
-    return row["lifecycle"] or "REGISTERED"
+    # a row written by v1 code (no lifecycle yet) keeps its tested/testing meaning
+    return row["lifecycle"] or _FROM_V1.get(row["status"] or "", "REGISTERED")
 
 
 def _tested_sha(conn, account_key, sha256, exclude_uid=None) -> str | None:
